@@ -53,6 +53,25 @@ interface UseCloudSyncOptions {
 }
 
 const SAVE_DEBOUNCE_MS = 700;
+/** 이 브라우저(localStorage)의 진행 상황이 어느 계정의 것인지 적어 두는 열쇠 */
+const LOCAL_OWNER_KEY = "jeokwolya.cloud.owner.v1";
+
+function readLocalOwner(): string | null {
+  try {
+    return window.localStorage.getItem(LOCAL_OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalOwner(userId: string | null): void {
+  try {
+    if (userId) window.localStorage.setItem(LOCAL_OWNER_KEY, userId);
+    else window.localStorage.removeItem(LOCAL_OWNER_KEY);
+  } catch {
+    /* 저장소를 못 써도 앱은 그대로 동작한다. */
+  }
+}
 
 function isPersistable(message: SyncMessage): boolean {
   return (
@@ -184,6 +203,29 @@ export function useCloudSync(options: UseCloudSyncOptions) {
             profile.unlockedCuts.length === 0 &&
             remote.messages.length === 0);
 
+        // 지금 이 브라우저의 기록이 다른 계정의 것이면(＝ 앞서 다른 계정으로 로그인한 적 있음)
+        // 그 기록을 이 계정으로 올리지 않는다.
+        const localOwner = readLocalOwner();
+        const localBelongsHere = !localOwner || localOwner === userId;
+
+        if (pristine && !localBelongsHere) {
+          const blank: RestoredState = {
+            credits: 30,
+            affinity: 8,
+            userNote: "",
+            unlockedCuts: [],
+            messages: [],
+          };
+          await saveCloudProfile(client, userId, blank);
+          if (!alive) return;
+          onRestoreRef.current(blank);
+          writeLocalOwner(userId);
+          restoredForRef.current = userId;
+          activeRef.current = true;
+          setStatus("synced");
+          return;
+        }
+
         if (pristine) {
           // 새 계정(또는 아직 아무것도 저장되지 않은 계정):
           // 이 브라우저에서 하고 있던 진행 상황을 그대로 올린다.
@@ -199,6 +241,7 @@ export function useCloudSync(options: UseCloudSyncOptions) {
           }
           localMessages.forEach((message) => syncedIdsRef.current.add(message.id));
           if (!alive) return;
+          writeLocalOwner(userId);
           restoredForRef.current = userId;
           activeRef.current = true;
           setStatus("synced");
@@ -222,6 +265,7 @@ export function useCloudSync(options: UseCloudSyncOptions) {
         onRestoreRef.current(restored);
         restored.messages.forEach((message) => syncedIdsRef.current.add(message.id));
         if (!alive) return;
+        writeLocalOwner(userId);
         restoredForRef.current = userId;
         activeRef.current = true;
         setStatus("synced");
@@ -333,6 +377,7 @@ export function useCloudSync(options: UseCloudSyncOptions) {
       userNote: "",
       unlockedCuts: [],
     });
+    writeLocalOwner(currentUserId);
   }, []);
 
   return {
