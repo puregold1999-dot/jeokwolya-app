@@ -163,9 +163,9 @@ export function useCloudSync(options: UseCloudSyncOptions) {
     if (!ready || !userId) return;
     const client = clientRef.current;
     if (!client) return;
+    // 이미 복원을 마친 계정이면 다시 읽지 않는다. (성공한 뒤에만 기록한다 — Strict Mode 재실행 대비)
     if (restoredForRef.current === userId) return;
 
-    restoredForRef.current = userId;
     const snapshot = snapshotRef.current;
     let alive = true;
     setStatus("connecting");
@@ -199,6 +199,7 @@ export function useCloudSync(options: UseCloudSyncOptions) {
           }
           localMessages.forEach((message) => syncedIdsRef.current.add(message.id));
           if (!alive) return;
+          restoredForRef.current = userId;
           activeRef.current = true;
           setStatus("synced");
           return;
@@ -221,11 +222,11 @@ export function useCloudSync(options: UseCloudSyncOptions) {
         onRestoreRef.current(restored);
         restored.messages.forEach((message) => syncedIdsRef.current.add(message.id));
         if (!alive) return;
+        restoredForRef.current = userId;
         activeRef.current = true;
         setStatus("synced");
       } catch (cause) {
         if (!alive) return;
-        restoredForRef.current = null;
         setError(`서버 저장소를 불러오지 못했습니다. (${errorText(cause)})`);
         setStatus("error");
       }
