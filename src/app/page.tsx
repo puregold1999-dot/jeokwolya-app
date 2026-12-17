@@ -4,12 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CUTSCENES,
   CUT_ORDER,
+  EVENT_CUT_ORDER,
   MODEL_TIERS,
   SUGGESTIONS,
   character,
   clampAffinity,
   getAffinityTier,
+  isCutAvailable,
   normalizeMood,
+  pendingEventCuts,
   type CutsceneKey,
   type ModelTier,
   type Mood,
@@ -63,10 +66,9 @@ const STORAGE = {
 
 const START_CREDITS = 30;
 const START_AFFINITY = 8;
-const EVENT_CUT: CutsceneKey = "event_medicine";
-const EVENT_PRICE = CUTSCENES[EVENT_CUT].price ?? 5;
-const EVENT_AFFINITY = CUTSCENES[EVENT_CUT].requiredAffinity ?? 35;
 const MAX_HISTORY = 40;
+/** 이벤트 컷을 해금할 때 함께 오르는 호감도 */
+const EVENT_CUT_BONUS = 6;
 
 /* ────────────────────────────────────────────────────────────
  * 유틸
@@ -139,7 +141,7 @@ export default function Page() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [sheet, setSheet] = useState<null | "note" | "album">(null);
-  const [lockShake, setLockShake] = useState(false);
+  const [lockShake, setLockShake] = useState<CutsceneKey | null>(null);
   const [armedReset, setArmedReset] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
   const [suggestions, setSuggestions] = useState<string[] | null>(null);
@@ -150,8 +152,13 @@ export default function Page() {
 
   const affinityTier = useMemo(() => getAffinityTier(affinity), [affinity]);
   const tierInfo = MODEL_TIERS[modelTier];
-  const isEventUnlocked = unlocked.includes(EVENT_CUT);
-  const showEventCard = !isEventUnlocked && affinity >= EVENT_AFFINITY;
+  /** 호감도 문턴은 채웠는데 아직 해금하지 않은 이벤트 컷 */
+  const pendingEvents = useMemo(() => pendingEventCuts(affinity, unlocked), [affinity, unlocked]);
+  const unlockedEventCount = EVENT_CUT_ORDER.filter((key) => unlocked.includes(key)).length;
+  /** 아직 호감도가 모자란 가장 가까운 이벤트 컷 */
+  const nextLockedCut = EVENT_CUT_ORDER.map((key) => CUTSCENES[key]).find(
+    (cut) => !unlocked.includes(cut.key) && affinity < (cut.requiredAffinity ?? 100),
+  );
   const currentCut = CUTSCENES[stageCut];
   const chipList = suggestions ?? SUGGESTIONS[affinityTier.id];
 
@@ -241,39 +248,68 @@ export default function Page() {
   useEffect(() => {
     if (!hydrated) return;
     feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [messages, busy, showEventCard, hydrated]);
+  }, [messages, busy, pendingEvents.length, hydrated]);
 
   /* ── 이벤트 컷 해금 ─────────────────────────────────── */
   const triggerFlash = useCallback(() => setFlashKey((key) => key + 1), []);
 
-  const unlockEvent = useCallback(() => {
-    if (isEventUnlocked) return;
-    if (credits < EVENT_PRICE) {
-      setLockShake(true);
-      window.setTimeout(() => setLockShake(false), 700);
-      return;
-    }
-    const cut = CUTSCENES[EVENT_CUT];
-    setCredits((value) => value - EVENT_PRICE);
-    setUnlocked((prev) => [...prev, EVENT_CUT]);
-    setStageCut(EVENT_CUT);
-    triggerFlash();
-    setAffinity((value) => clampAffinity(value + 6));
+  const unlockEvent = useCallback(
+    (key: CutsceneKey) => {
+      const cut = CUTSCENES[key];
+      if (!cut.locked || unlocked.includes(key)) return;
+      const price = cut.price ?? 0;
+      if (affinity < (cut.requiredAffinity ?? 100)) return;
+
+      if (credits < price) {
+        setLockShake(key);
+        window.setTimeout(() => setLockShake((current) => (current === key ? null : current)), 700);
+        return;
+      }
+
+      setCredits((value) => value - price);
+      setUnlocked((prev) => [...prev, key]);
+      setStageCut(key);
+      triggerFlash();
+      setAffinity((value) => clampAffinity(value + EVENT_CUT_BONUS));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: uid(),
+          role: "assistant",
+          text: cut.unlockLine ?? "",
+          mood: "shaken",
+          model: "이벤트 컷신",
+          tier: modelTier,
+          delta: EVENT_CUT_BONUS,
+          cut: key,
+          cutLabel: `EVENT CUT · ${cut.title} · ${price}크레딧 사용`,
+        },
+      ]);
+    },
+    [affinity, credits, modelTier, triggerFlash, unlocked],
+  );
+
+  /* ── 호감도 문턴에 닿은 이벤트 컷을 알린다 ─────────────── */
+  const knownPendingRef = useRef<CutsceneKey[] | null>(null);
+  useEffect(() => {
+    if (!hydrated) return;
+    const known = knownPendingRef.current;
+    knownPendingRef.current = pendingEvents;
+    if (known === null) return;
+    const fresh = pendingEvents.filter((key) => !known.includes(key));
+    if (fresh.length === 0) return;
     setMessages((prev) => [
       ...prev,
-      {
-        id: uid(),
-        role: "assistant",
-        text: cut.unlockLine ?? "",
-        mood: "shaken",
-        model: "이벤트 컷신",
-        tier: modelTier,
-        delta: 6,
-        cut: EVENT_CUT,
-        cutLabel: `EVENT CUT · ${cut.title} · ${EVENT_PRICE}크레딧 사용`,
-      },
+      ...fresh.map((key) => {
+        const cut = CUTSCENES[key];
+        return {
+          id: uid(),
+          role: "system" as const,
+          text: `호감도 ${cut.requiredAffinity}%에 닿았습니다. 🔒 이벤트 컷 〈${cut.title}〉이(가) 해금 가능해졌습니다. · ${cut.price}크레딧`,
+        };
+      }),
     ]);
-  }, [credits, isEventUnlocked, modelTier, triggerFlash]);
+  }, [pendingEvents, hydrated]);
 
   /* ── 대화 전송 ──────────────────────────────────────── */
   const send = useCallback(
@@ -395,8 +431,7 @@ export default function Page() {
   };
 
   const pickCut = (key: CutsceneKey) => {
-    const cut = CUTSCENES[key];
-    if (cut.locked && !isEventUnlocked) return;
+    if (!isCutAvailable(key, unlocked)) return;
     setStageCut(key);
     setSheet(null);
   };
@@ -571,45 +606,58 @@ export default function Page() {
                 </div>
               )}
 
-              {showEventCard && (
-                <div
-                  className={`relative isolate animate-rise overflow-hidden rounded-[11px] border border-white/[0.12] bg-ink-sunken shadow-[0_26px_52px_-34px_#000] ${
-                    lockShake ? "animate-shake" : ""
-                  }`}
-                >
+              {pendingEvents.map((key) => {
+                const cut = CUTSCENES[key];
+                const price = cut.price ?? 0;
+                const affordable = credits >= price;
+                return (
                   <div
-                    aria-hidden="true"
-                    className="absolute inset-0 scale-[1.16] bg-cover bg-center blur-[11px] brightness-[0.4] saturate-[0.85]"
-                    style={{
-                      backgroundImage: `url(${CUTSCENES[EVENT_CUT].src})`,
-                      backgroundPosition: "50% 18%",
-                    }}
-                  />
-                  <div className="relative flex flex-col items-start gap-1.5 bg-[linear-gradient(180deg,rgba(8,9,13,0.3),rgba(8,9,13,0.87))] p-3.5">
-                    <span className="rounded-sm border border-rose/50 bg-rose/15 px-1.5 py-[3px] font-mono text-[8.5px] tracking-[0.14em] text-[#ffd8d0]">
-                      LOCKED CUT · {EVENT_PRICE} CREDITS
-                    </span>
-                    <h3 className="mt-1 text-[15.5px] font-bold tracking-tight text-white drop-shadow-[0_2px_18px_rgba(0,0,0,0.8)]">
-                      🔒 {CUTSCENES[EVENT_CUT].title}
-                    </h3>
-                    <p className="text-[11.5px] leading-relaxed text-[#c6c0c0]">
-                      호감도 {EVENT_AFFINITY}% 달성 · 별채의 독대 · {EVENT_PRICE}크레딧
-                    </p>
-                    <button
-                      type="button"
-                      onClick={unlockEvent}
-                      className={`mt-2.5 rounded-[9px] px-4 py-2.5 text-[12.5px] font-bold tracking-tight text-white transition active:translate-y-px ${
-                        credits >= EVENT_PRICE
-                          ? "bg-[linear-gradient(135deg,#f2695e,#cf443b)] shadow-[0_14px_28px_-14px_rgba(242,105,94,0.85),inset_0_1px_0_rgba(255,255,255,0.24)]"
-                          : "bg-[linear-gradient(135deg,#3a3d49,#2a2d37)] text-[#c9c4c4]"
-                      }`}
-                    >
-                      {credits >= EVENT_PRICE
-                        ? `${EVENT_PRICE} 크레딧으로 해금`
-                        : `크레딧 부족 · 잔액 ${credits}`}
-                    </button>
+                    key={key}
+                    className={`relative isolate animate-rise overflow-hidden rounded-[11px] border border-white/[0.12] bg-ink-sunken shadow-[0_26px_52px_-34px_#000] ${
+                      lockShake === key ? "animate-shake" : ""
+                    }`}
+                  >
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 scale-[1.16] bg-cover bg-center blur-[11px] brightness-[0.4] saturate-[0.85]"
+                      style={{
+                        backgroundImage: `url(${cut.src})`,
+                        backgroundPosition: "50% 18%",
+                      }}
+                    />
+                    <div className="relative flex flex-col items-start gap-1.5 bg-[linear-gradient(180deg,rgba(8,9,13,0.3),rgba(8,9,13,0.87))] p-3.5">
+                      <span className="rounded-sm border border-rose/50 bg-rose/15 px-1.5 py-[3px] font-mono text-[8.5px] tracking-[0.14em] text-[#ffd8d0]">
+                        LOCKED CUT · {price} CREDITS
+                      </span>
+                      <h3 className="mt-1 text-[15.5px] font-bold tracking-tight text-white drop-shadow-[0_2px_18px_rgba(0,0,0,0.8)]">
+                        🔒 {cut.title}
+                      </h3>
+                      <p className="text-[11.5px] leading-relaxed text-[#c6c0c0]">
+                        {cut.note} · {price}크레딧
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => unlockEvent(key)}
+                        className={`mt-2.5 rounded-[9px] px-4 py-2.5 text-[12.5px] font-bold tracking-tight text-white transition active:translate-y-px ${
+                          affordable
+                            ? "bg-[linear-gradient(135deg,#f2695e,#cf443b)] shadow-[0_14px_28px_-14px_rgba(242,105,94,0.85),inset_0_1px_0_rgba(255,255,255,0.24)]"
+                            : "bg-[linear-gradient(135deg,#3a3d49,#2a2d37)] text-[#c9c4c4]"
+                        }`}
+                      >
+                        {affordable
+                          ? `${price} 크레딧으로 해금`
+                          : `크레딧 부족 · 잔액 ${credits}`}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                );
+              })}
+
+              {nextLockedCut && (
+                <p className="animate-rise px-1 font-mono text-[9px] tracking-[0.05em] text-ink-faint">
+                  다음 이벤트 컷 · 〈{nextLockedCut.title}〉 호감도 {nextLockedCut.requiredAffinity}%
+                  (현재 {affinity}%) · {nextLockedCut.price}크레딧
+                </p>
               )}
 
               <div ref={feedEndRef} className="h-px w-full" />
@@ -758,7 +806,7 @@ export default function Page() {
                 <div className="grid grid-cols-2 gap-2">
                   {CUT_ORDER.map((key) => {
                     const cut = CUTSCENES[key];
-                    const locked = cut.locked && !isEventUnlocked;
+                    const locked = !isCutAvailable(key, unlocked);
                     const active = stageCut === key;
                     return (
                       <button
@@ -798,9 +846,13 @@ export default function Page() {
                   })}
                 </div>
                 <p className="mt-2.5 border-t border-white/[0.055] pt-2 text-[10.5px] leading-relaxed text-ink-faint">
-                  {isEventUnlocked
-                    ? "이벤트 컷이 해금되었습니다. 컷을 누르면 무대에 다시 띄웁니다."
-                    : `이벤트 컷은 호감도 ${EVENT_AFFINITY}%에 도달하면 채팅창에 잠금 카드가 나타나고, ${EVENT_PRICE}크레딧으로 해금합니다.`}
+                  {unlockedEventCount >= EVENT_CUT_ORDER.length
+                    ? "모든 이벤트 컷이 해금되었습니다. 컷을 누르면 무대에 다시 띄웁니다."
+                    : `이벤트 컷 ${EVENT_CUT_ORDER.length}종 중 ${unlockedEventCount}종 해금. 호감도 ${EVENT_CUT_ORDER.map(
+                        (key) => `${CUTSCENES[key].requiredAffinity}%`,
+                      ).join(" · ")}에 닿으면 채팅창에 잠금 카드가 나타나고, ${EVENT_CUT_ORDER.map(
+                        (key) => `${CUTSCENES[key].price}크레딧`,
+                      ).join(" · ")}으로 해금합니다.`}
                 </p>
               </>
             )}

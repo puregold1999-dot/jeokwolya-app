@@ -11,7 +11,13 @@
  */
 
 export type Mood = "cold" | "smirk" | "shaken";
-export type CutsceneKey = "cold" | "smirk" | "shaken" | "event_medicine";
+export type CutsceneKey =
+  | "cold"
+  | "smirk"
+  | "shaken"
+  | "event_medicine"
+  | "event_pavilion"
+  | "event_rebellion";
 export type ModelTier = "basic" | "premium";
 
 /* ─────────────────────────────────────────────────────────────
@@ -204,7 +210,7 @@ export function matchLorebook(text: string): LoreEntry[] {
 }
 
 /* ─────────────────────────────────────────────────────────────
- * 컷신 풀 — 무료 표정 3종 + 잠금 이벤트 1종
+ * 컷신 풀 — 무료 표정 3종 + 잠금 이벤트 3종
  * ───────────────────────────────────────────────────────────── */
 
 export interface Cutscene {
@@ -265,9 +271,69 @@ export const CUTSCENES: Record<CutsceneKey, Cutscene> = {
       "\"…거기서 멈추지 마시오. 그 정도 상처로 소리를 내는 내가 아니오.\"\n" +
       "\"허나 네 손이 닿는 것은, 견디지 못하겠구나.\"",
   },
+  event_pavilion: {
+    key: "event_pavilion",
+    src: "/cutscenes/event_pavilion.png",
+    tag: "[event: pavilion]",
+    label: "EVENT CUT · 비 내리는 누각",
+    title: "비 내리는 누각",
+    note: "호감도 65% · 처마 아래 밀회",
+    locked: true,
+    requiredAffinity: 65,
+    price: 10,
+    unlockLine:
+      "*빗줄기가 처마를 때렸다. 물에 젖은 도포 자락이 그대의 어깨에 닿았으나, 그는 물러서지 않았다. 등 뒤에 닿은 손바닥이 느리게 그대를 끌어당겼다.*\n" +
+      "\"비를 피하려거든, 이 안으로 드시오. 처마 끝은 좁소.\"\n" +
+      "\"이 몸이 젖는 것은 상관없소. 허나 그대가 젖는 것은… 못 보겠구나.\"",
+  },
+  event_rebellion: {
+    key: "event_rebellion",
+    src: "/cutscenes/event_rebellion.png",
+    tag: "[event: geosa]",
+    label: "EVENT CUT · 거사 전날 밤",
+    title: "거사 전날 밤",
+    note: "호감도 90% · 붉은 등불의 마지막 독대",
+    locked: true,
+    requiredAffinity: 90,
+    price: 15,
+    unlockLine:
+      "*붉은 등불이 방 안을 핏빛으로 물들였다. 옷고름이 풀린 채, 그는 손을 내밀어 그대의 손끝을 기다렸다.*\n" +
+      "\"내일 이 시각, 이 방에 이 몸이 있으리라는 보장은 없소.\"\n" +
+      "\"그러니 오늘 밤은, 감시도 약시중도 아닌 것으로… 이리 오시오.\"",
+  },
 };
 
-export const CUT_ORDER: CutsceneKey[] = ["cold", "smirk", "shaken", "event_medicine"];
+export const CUT_ORDER: CutsceneKey[] = [
+  "cold",
+  "smirk",
+  "shaken",
+  "event_medicine",
+  "event_pavilion",
+  "event_rebellion",
+];
+
+/** 잠금 이벤트 컷을 해금 순서(호감도 오름차순)대로 나열한다. */
+export const EVENT_CUT_ORDER: CutsceneKey[] = [
+  "event_medicine",
+  "event_pavilion",
+  "event_rebellion",
+];
+
+/** 해당 컷이 지금 보여도 되는 상태인지(무료 컷이거나 이미 해금됨). */
+export function isCutAvailable(key: CutsceneKey, unlocked: CutsceneKey[]): boolean {
+  const cut = CUTSCENES[key];
+  return !cut.locked || unlocked.includes(key);
+}
+
+/** 호감도 조건은 채웠는데 아직 해금하지 않은 이벤트 컷 목록. */
+export function pendingEventCuts(affinity: number, unlocked: CutsceneKey[]): CutsceneKey[] {
+  const value = clampAffinity(affinity);
+  return EVENT_CUT_ORDER.filter((key) => {
+    const cut = CUTSCENES[key];
+    if (!cut.locked || unlocked.includes(key)) return false;
+    return value >= (cut.requiredAffinity ?? 100);
+  });
+}
 
 /** 모델이 규격 밖 태그를 뱉어도 있는 컷으로 착지시킨다. */
 export const MOOD_ALIAS: Record<string, Mood> = {
