@@ -127,6 +127,15 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...
 2. 버튼이 **`☁ 저장됨`** 으로 바뀌면 연결 완료. 대화를 한 턴 보내고 Supabase **Table Editor → messages** 에 행이 쌓이는지 봅니다. `profiles` 의 `credits` · `affinity` 도 함께 갱신됩니다.
 3. 다른 기기(또는 시크릿 창)에서 같은 계정으로 로그인하면 크레딧 · 호감도 · 해금 컷신 · 최근 대화 40줄이 그대로 복원됩니다.
 
+### 매직 링크가 안 될 때 (자주 있는 경우)
+
+- **링크를 요청한 그 브라우저에서 열어야 합니다.** Supabase 기본 메일 템플릿은 PKCE 방식이라, 메일 앱이 다른 브라우저(예: 요청은 앱 내 브라우저, 메일은 사파리)로 링크를 열면 `code verifier` 를 찾지 못해 로그인이 완료되지 않습니다. 같은 브라우저에서 다시 요청하거나, 아래처럼 템플릿을 바꿔 두면 어느 브라우저에서 열어도 됩니다.
+  - Supabase → **Authentication → Email Templates → Magic Link** 의 링크를
+    `{{ .SiteURL }}/auth/callback?token_hash={{ .TokenHash }}&type=email` 로 교체.
+    (이 앱의 콜백은 `token_hash` 방식도 지원합니다.)
+- **메일이 안 오면**: Supabase 무료 플랜의 기본 메일 발송 한도(시간당 몇 통)에 걸렸을 수 있습니다. 잠시 뒤 다시 시도하거나 **Authentication → Providers → Email** 에서 SMTP(Resend·Gmail 등)를 연결하세요.
+- **`☁ 저장 실패` 가 뜨면**: ① SQL Editor에서 `supabase/schema.sql` 을 실행했는지, ② Vercel env 값을 넣고 **Redeploy** 했는지, ③ Redirect URLs에 `/auth/callback` 주소를 넣었는지 확인하세요. 상단 안내의 **다시 시도** 버튼으로 재연결할 수 있습니다.
+
 ### 동작 규칙 (알아 두면 좋은 것)
 
 - **로그인 전에 하던 진행 상황은 잃지 않습니다.** 새 계정으로 처음 로그인하면 그 브라우저의 크레딧 · 호감도 · 해금 컷신 · 대화를 서버로 올립니다.
