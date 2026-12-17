@@ -94,6 +94,13 @@ function parseScene(text: string): ParsedLine[] {
   const parsed: ParsedLine[] = [];
 
   for (const line of lines) {
+    // 한 줄에 지문과 대사가 붙은 경우 (예: *...* "...")를 나눠 읽는다.
+    const mixed = line.match(/^\*([^*]+)\*\s*["“]([^"”]+)["”]\s*$/);
+    if (mixed) {
+      parsed.push({ kind: "narration", text: mixed[1].trim() });
+      parsed.push({ kind: "dialogue", text: mixed[2].trim() });
+      continue;
+    }
     if (line.startsWith("*") || line.startsWith("(")) {
       parsed.push({ kind: "narration", text: stripMarks(line) });
       continue;
@@ -102,7 +109,10 @@ function parseScene(text: string): ParsedLine[] {
       parsed.push({ kind: "dialogue", text: stripMarks(line) });
       continue;
     }
-    parsed.push({ kind: line.includes('"') || line.includes("“") ? "dialogue" : "narration", text: stripMarks(line) });
+    parsed.push({
+      kind: line.includes('"') || line.includes("“") ? "dialogue" : "narration",
+      text: stripMarks(line),
+    });
   }
 
   return parsed;
@@ -221,6 +231,11 @@ export default function Page() {
       localStorage.setItem(STORAGE.chat, JSON.stringify(messages.slice(-MAX_HISTORY)));
     } catch {}
   }, [messages, hydrated]);
+
+  /* ── 호감도 단계가 바뀌면 추천 대사를 기본값으로 되돌린다 ── */
+  useEffect(() => {
+    setSuggestions(null);
+  }, [affinityTier.id]);
 
   /* ── 무대 좌우 스크롤 ───────────────────────────────── */
   useEffect(() => {
