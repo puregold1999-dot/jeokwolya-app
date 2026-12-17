@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AuthModal from "@/components/AuthModal";
+import { useCloudSync, type SyncMessage } from "@/lib/supabase/useCloudSync";
 import {
   CUTSCENES,
   CUT_ORDER,
@@ -146,6 +148,7 @@ export default function Page() {
   const [noteSaved, setNoteSaved] = useState(false);
   const [suggestions, setSuggestions] = useState<string[] | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -161,6 +164,53 @@ export default function Page() {
   );
   const currentCut = CUTSCENES[stageCut];
   const chipList = suggestions ?? SUGGESTIONS[affinityTier.id];
+
+  /* ── 계정 저장 (Supabase) ─────────────────────────────── */
+  const syncMessages = useMemo<SyncMessage[]>(
+    () =>
+      messages.map((message) => ({
+        id: message.id,
+        role: message.role,
+        text: message.text,
+        mood: message.mood ?? null,
+      })),
+    [messages],
+  );
+
+  const cloud = useCloudSync({
+    ready: hydrated,
+    characterId: character.id,
+    credits,
+    affinity,
+    userNote,
+    unlocked,
+    messages: syncMessages,
+    onRestore: (state) => {
+      setCredits(state.credits);
+      setAffinity(clampAffinity(state.affinity));
+      setUserNote(state.userNote);
+      setUnlocked(state.unlockedCuts.filter((key): key is CutsceneKey => CUT_ORDER.includes(key as CutsceneKey)));
+
+      const restored: FeedMessage[] = state.messages.flatMap((message) => {
+        if (message.role !== "user" && message.role !== "assistant" && message.role !== "system") return [];
+        return [
+          {
+            id: message.id,
+            role: message.role,
+            text: message.text,
+            mood: message.mood ? normalizeMood(message.mood) : undefined,
+          },
+        ];
+      });
+
+      setMessages(restored.length > 0 ? [openingMessage(), ...restored] : [openingMessage()]);
+
+      const lastMood = [...state.messages]
+        .reverse()
+        .find((message) => message.role === "assistant" && message.mood)?.mood;
+      if (lastMood) setStageCut(normalizeMood(lastMood));
+    },
+  });
 
   /* ── 저장된 상태 불러오기 ───────────────────────────── */
   useEffect(() => {
@@ -428,6 +478,7 @@ export default function Page() {
     setSuggestions(null);
     setArmedReset(false);
     triggerFlash();
+    if (cloud.userId) void cloud.resetCloud().catch(() => undefined);
   };
 
   const pickCut = (key: CutsceneKey) => {
@@ -513,9 +564,26 @@ export default function Page() {
             })}
           </div>
 
-          <span className="ml-auto truncate font-mono text-[9.5px] tracking-wide text-ink-faint">
-            {affinityTier.label} · {affinityTier.min}–{affinityTier.max}%
-          </span>
+          <div className="ml-auto flex min-w-0 items-center gap-2">
+            <span className="hidden truncate font-mono text-[9.5px] tracking-wide text-ink-faint sm:inline">
+              {affinityTier.label} · {affinityTier.min}–{affinityTier.max}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setAuthOpen(true)}
+              aria-label={cloud.email ? "계정 저장 설정" : "로그인 · 저장"}
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-[5px] text-[9.5px] font-semibold tracking-tight transition ${
+                cloud.email
+                  ? "border-[#7fd6a8]/35 bg-[#7fd6a8]/[0.10] text-[#a9e8c6] hover:bg-[#7fd6a8]/[0.16]"
+                  : "border-white/[0.12] bg-white/[0.05] text-ink-dim hover:border-white/25 hover:text-ink-text"
+              }`}
+            >
+              <span aria-hidden="true" className="text-[9px]">
+                {cloud.email ? "☁" : "🔐"}
+              </span>
+              {cloud.email ? "저장됨" : "로그인 · 저장"}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -526,6 +594,29 @@ export default function Page() {
             type="button"
             onClick={() => setNotice(null)}
             aria-label="안내 닫기"
+            className="mt-0.5 shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-ink-dim"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {cloud.error && (
+        <div className="flex items-start gap-2 border-b border-rose/25 bg-[#1b1214] px-3.5 py-2 lg:px-6">
+          <p className="flex-1 text-[11px] leading-relaxed text-[#f6cfc9]">☁ {cloud.error}</p>
+          {cloud.userId && (
+            <button
+              type="button"
+              onClick={cloud.retry}
+              className="mt-0.5 shrink-0 rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold text-ink-text"
+            >
+              다시 시도
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={cloud.dismissError}
+            aria-label="저장 오류 닫기"
             className="mt-0.5 shrink-0 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-ink-dim"
           >
             ✕
@@ -772,7 +863,11 @@ export default function Page() {
                   )}
                 </h2>
                 <p className="mt-0.5 font-mono text-[8.5px] tracking-[0.1em] text-ink-faint">
-                  {sheet === "note" ? "USER MEMORY · 이 브라우저에 저장" : `CUT LIBRARY · ${CUT_ORDER.length} CUTS`}
+                  {sheet === "note"
+                    ? cloud.email
+                      ? "USER MEMORY · 계정에 저장"
+                      : "USER MEMORY · 이 브라우저에 저장"
+                    : `CUT LIBRARY · ${CUT_ORDER.length} CUTS`}
                 </p>
               </div>
               <button
@@ -797,8 +892,8 @@ export default function Page() {
                 />
                 <p className="mt-2 text-[10.5px] leading-relaxed text-ink-faint">
                   여기 적은 내용은 <b className="text-ink-dim">유저노트</b>로 매 요청의 시스템
-                  프롬프트에 주입됩니다. 이름·관계·금지 소재를 넣어 두면 대사에 반영되고, 이
-                  브라우저(localStorage)에 저장됩니다.
+                  프롬프트에 주입됩니다. 이름·관계·금지 소재를 넣어 두면 대사에 반영되고,{" "}
+                  {cloud.email ? "로그인한 계정에 저장됩니다." : "이 브라우저(localStorage)에 저장됩니다."}
                 </p>
               </>
             ) : (
@@ -859,6 +954,17 @@ export default function Page() {
           </section>
         </div>
       )}
+
+      <AuthModal
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        configured={cloud.configured}
+        email={cloud.email}
+        status={cloud.status}
+        onSendMagicLink={cloud.sendMagicLink}
+        onGoogle={cloud.signInWithGoogle}
+        onSignOut={cloud.signOut}
+      />
     </div>
   );
 }
