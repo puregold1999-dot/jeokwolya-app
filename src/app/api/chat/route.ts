@@ -19,9 +19,10 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 /**
  * 무료 등급(GLM 5.3 free)이 429(무료 한도)·5xx(업스트림 장애)로 막혔을 때
  * 한 번만 갈아타는 예비 무료 모델. 유료 크레딧이 필요 없다.
+ * `openrouter/free`는 현재 가용한 무료 모델로 자동 라우팅한다(예: nvidia/nemotron-3-ultra-550b-a55b:free).
  */
-const FREE_FALLBACK_MODEL = "google/gemma-4-31b-it:free";
-const FREE_FALLBACK_LABEL = "Gemma 4 31B";
+const FREE_FALLBACK_MODEL = "openrouter/free";
+const FREE_FALLBACK_LABEL = "OpenRouter Free";
 
 /** 1차 호출/2차 호출 각각의 제한 시간(ms). 합계가 maxDuration 안에 들어오게 잡는다. */
 const PRIMARY_TIMEOUT_MS = 35_000;
@@ -42,10 +43,9 @@ interface ChatRequestBody {
 /**
  * 모델별로 받지 않는 샘플링 파라미터. 넘기면 400으로 거절하는 모델이 있다.
  * (예: gemma 계열은 frequency_penalty / presence_penalty를 지원하지 않는다.)
+ * `openrouter/free`는 일반 파라미터를 받으므로 현재 오버라이드가 없다.
  */
-const MODEL_PARAM_OVERRIDES: Record<string, { penalties?: boolean }> = {
-  [FREE_FALLBACK_MODEL]: { penalties: false },
-};
+const MODEL_PARAM_OVERRIDES: Record<string, { penalties?: boolean }> = {};
 
 function buildChatParams(model: string, messages: { role: string; content: string }[]) {
   const withPenalties = MODEL_PARAM_OVERRIDES[model]?.penalties !== false;
@@ -54,7 +54,8 @@ function buildChatParams(model: string, messages: { role: string; content: strin
     messages,
     temperature: 0.95,
     top_p: 0.95,
-    max_tokens: 800,
+    // 일부 무료 추론 모델은 추론 토큰을 쓰느라 800에서는 본문(content)이 비어 버린다.
+    max_tokens: 1500,
     ...(withPenalties ? { frequency_penalty: 0.3, presence_penalty: 0.2 } : {}),
   };
 }
