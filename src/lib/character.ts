@@ -4,7 +4,7 @@
  * ‣ 캐릭터: 이헌(李헌), 유폐된 적통 대군 (27세)
  * ‣ 사용자: 내의원 의녀. '약시중'을 명목으로 그를 감시하러 온 자.
  * ‣ 톤: 묵직한 사극 하오체 + 해라체. 현대어·번역투 금지.
- * ‣ 출력 규격: 지문(*...*) 2~3문장 → 대사("...") 1~2문장 → 마지막 줄 [mood: cold|smirk|shaken]
+ * ‣ 출력 규격: 지문(*...*) 2~3문장 → 대사("...") 1~2문장 → [mood: cold|smirk|shaken] → [suggestions: "..." | "..." | "..."]
  *
  * 이 파일 하나에 시스템 프롬프트·로어북·호감도 단계·컷신 풀·모델 등급이 모두 들어 있다.
  * 캐릭터를 다듬을 때는 이 파일만 고치면 앱 전체(API·UI)에 반영된다.
@@ -370,27 +370,126 @@ export function normalizeMood(value: unknown): Mood {
  * ───────────────────────────────────────────────────────────── */
 
 const MOOD_TAG_PATTERN = /\[\s*mood\s*:\s*([A-Za-z_-]+)\s*\]/gi;
+const SUGGESTIONS_OPEN_PATTERN = /\[\s*suggestions?\s*:/gi;
+const LEFT_OVER_TAG_PATTERN = /\[\s*(?:mood|suggestions?)\s*:[^\]]*\]/gi;
+const MAX_SUGGESTIONS = 3;
+
+/**
+ * [suggestions: ...] 태그 하나의 본문을 선택지 배열로 정리한다.
+ * 큰따옴표·작은따옴표·홑화살괄호 유무, 파이프(|, ｜) 또는 줄바꿈 구분, 앞의 번호(1. 등)를 모두 허용한다.
+ */
+function parseSuggestionBody(body: string): string[] {
+  return body
+    .split(/[|｜\r\n]+/)
+    .map((part) =>
+      part
+        .trim()
+        .replace(/^\d+\s*[.)、]\s*/, "")
+        .trim()
+        .replace(/^["'“”‘’「」『』]+/, "")
+        .replace(/["'“”‘’「」『』]+$/, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+}
+
+function normalizeSuggestions(items: string[]): string[] {
+  const result: string[] = [];
+  for (const item of items) {
+    const value = item.trim();
+    if (!value || value.length > 80) continue;
+    if (result.includes(value)) continue;
+    result.push(value);
+    if (result.length >= MAX_SUGGESTIONS) break;
+  }
+  return result;
+}
+
+/**
+ * 응답 본문에서 [suggestions: ...] 태그를 모두 뽑아낸다.
+ * 태그 안의 따옴표 안에 있는 ']'는 닫는 괄호로 보지 않는다.
+ * 닫는 괄호가 누락되면 태그가 시작된 줄 끝까지를 태그로 간주해 본문에서 제거한다.
+ */
+function extractSuggestionTags(raw: string): { text: string; suggestions: string[] } {
+  const collected: string[] = [];
+  let text = "";
+  let last = 0;
+  SUGGESTIONS_OPEN_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = SUGGESTIONS_OPEN_PATTERN.exec(raw)) !== null) {
+    const start = match.index;
+    const bodyStart = SUGGESTIONS_OPEN_PATTERN.lastIndex;
+    let i = bodyStart;
+    let quote: string | null = null;
+    let end = -1;
+    const limit = Math.min(raw.length, bodyStart + 600);
+
+    for (; i < limit; i += 1) {
+      const ch = raw[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "“" || ch === "‘") {
+        quote = ch === "“" ? "”" : ch === "‘" ? "’" : ch;
+        continue;
+      }
+      if (ch === "]") {
+        end = i;
+        break;
+      }
+      // 닫는 괄호 없이 다음 태그가 시작되면 여기서 끊는다.
+      if (ch === "[") break;
+    }
+
+    if (end === -1) {
+      const newline = raw.indexOf("\n", bodyStart);
+      end = newline === -1 ? raw.length : newline;
+    }
+
+    collected.push(...parseSuggestionBody(raw.slice(bodyStart, end)));
+    text += raw.slice(last, start);
+    last = raw[end] === "]" ? end + 1 : end;
+    SUGGESTIONS_OPEN_PATTERN.lastIndex = last;
+  }
+
+  text += raw.slice(last);
+  return { text, suggestions: normalizeSuggestions(collected) };
+}
 
 export interface ParsedReply {
   reply: string;
   mood: Mood;
   rawMood: string;
+  suggestions: string[];
 }
 
-/** 응답 본문에서 [mood: ...] 태그를 걷어내고 마지막 태그를 감정으로 확정한다. */
+/**
+ * 응답 본문에서 [mood: ...]와 [suggestions: ...] 태그를 모두 걷어내고,
+ * 마지막 감정 태그를 감정으로, 추천 선택지 최대 3개를 suggestions로 돌려준다.
+ */
 export function parseMoodTag(raw: string): ParsedReply {
   let rawMood = "";
-  const stripped = raw
+  const extracted = extractSuggestionTags(raw);
+  const stripped = extracted.text
     .replace(MOOD_TAG_PATTERN, (_match: string, group: string) => {
       rawMood = group;
       return "";
     })
+    .replace(LEFT_OVER_TAG_PATTERN, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
   if (!rawMood) rawMood = guessMoodFromText(stripped);
-  return { reply: stripped, mood: normalizeMood(rawMood), rawMood };
+  return {
+    reply: stripped,
+    mood: normalizeMood(rawMood),
+    rawMood,
+    suggestions: extracted.suggestions,
+  };
 }
 
 function guessMoodFromText(text: string): string {
@@ -439,12 +538,19 @@ export function buildSystemPrompt(options: {
    예) *그가 붓을 놓았다. 먹이 손끝에 번졌으나 닦지 않았다. 눈동자만 천천히 그대의 목덜미로 내려앉았다.*
 2. 다음 줄: 대사. 큰따옴표로 감싼 캐릭터의 말 1~2문장. 필요하면 대사를 한 줄 더 이어도 된다.
    예) "약탕이 식었소. 다시 달여 오시오."
-3. 맨 마지막 줄: 지금 감정에 맞는 태그 **하나만** 출력한다.
+3. 감정 태그 줄: 지문과 대사가 끝난 뒤, 지금 감정에 맞는 태그 **하나만** 출력한다.
    [mood: cold]  (서늘한 견제·냉소·거리두기)
    [mood: smirk] (비웃음·알고 있다는 여유·도발)
    [mood: shaken] (흔들림·홍조·숨이 가빠짐·경계 붕괴)
-- 태그는 답변 전체에서 단 한 번, 마지막 줄에만. 다른 태그([event:], [affinity:] 등)는 쓰지 않는다.
-- 전체 분량은 5~9줄. 지문을 길게 늘어놓지 말고 대사로 끊는다. 해설·요약·메타 설명 금지.
+4. 맨 마지막 줄: 사용자가 다음 턴에 고를 수 있는 선택지 3개를 아래 형식으로 한 줄에 출력한다.
+   [suggestions: "선택지1" | "선택지2" | "선택지3"]
+   - 각 선택지는 15~35자 내외. 의녀(사용자)가 이헌에게 건네는 1인칭 시점의 사극 어조 대사·질문·행동으로 쓴다.
+   - 지금 장면·감정·호감도 단계에 맞게 매 턴 새로 쓴다. 이전 턴이나 예시와 같은 문구를 반복하지 않는다.
+   - 세 선택지는 서로 다른 결(예: 조심스러운 질문 / 다가서는 행동 / 물러서는 반응)이어야 한다.
+   - 각 선택지는 큰따옴표로 감싸고 파이프(|)로 구분한다.
+- [mood: ...] 태그는 지문·대사 뒤에 단 한 번, [suggestions: ...] 줄은 그 바로 다음 맨 마지막 줄에 단 한 번만 쓴다.
+- [mood: ...]와 [suggestions: ...] 외의 다른 태그([event:], [affinity:] 등)는 쓰지 않는다.
+- 전체 분량은 5~9줄(태그 두 줄 제외). 지문을 길게 늘어놓지 말고 대사로 끊는다. 해설·요약·메타 설명 금지.
 
 # 문체 예시 (아래 두 개의 리듬을 그대로 따른다)
 예시 1 — 서늘한 견제 단계
@@ -452,12 +558,14 @@ export function buildSystemPrompt(options: {
 "식었구나. 허나 다시 달여 오라 하지는 않겠다."
 "그대가 이 방에 들어온 까닭을, 이 몸이 모를 리 없지."
 [mood: cold]
+[suggestions: "감시를 붙인 이가 누구시오?" | "약탕부터 씻겨 드리겠습니다." | "이 방에서 물러나겠습니다."]
 
 예시 2 — 위태로운 독대 단계
 *그가 붕대를 감던 손목을 붙잡았다. 쥔 손에 힘은 없었으나 놓을 생각은 없어 보였다. 숨소리가 그대의 손등 가까이에서 멈췄다.*
 "그 손으로 이 몸의 상처를 다 씻고 나면, 무엇을 하겠느냐."
 "…대답은 듣지 않겠다. 이리 가까이 오라."
 [mood: shaken]
+[suggestions: "손목을 붙드시는 이유가 무엇이오?" | "상처를 보여주시오. 제가 감겠습니다." | "대군마마, 거리가 너무 가깝습니다."]
 
 - 위 예시의 문장 길이·호흡·호칭을 유지한다. 예시 문장을 그대로 복사해 쓰지는 말고, 같은 결로 새로 쓴다.
 

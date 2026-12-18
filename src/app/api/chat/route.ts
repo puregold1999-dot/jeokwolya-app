@@ -226,6 +226,7 @@ export async function POST(request: Request) {
       rawMood: parsed.rawMood,
       affinityDelta,
       matchedLore: lore.map((entry) => entry.id),
+      ...(parsed.suggestions.length > 0 ? { suggestions: parsed.suggestions } : {}),
       model: usedModel,
       tier,
       mock: false,

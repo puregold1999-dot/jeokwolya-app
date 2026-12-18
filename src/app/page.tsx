@@ -432,6 +432,9 @@ export default function Page() {
 
         if (Array.isArray(data.suggestions) && data.suggestions.length > 0) {
           setSuggestions(data.suggestions);
+        } else {
+          // 이번 응답에 추천 선택지가 없으면 이전 턴의 선택지를 남기지 않고 호감도 단계 기본값으로 되돌린다.
+          setSuggestions(null);
         }
         if (data.notice) setNotice(data.notice);
 
