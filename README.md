@@ -10,7 +10,7 @@
 | 경로 | 내용 |
 | --- | --- |
 | `src/lib/character.ts` | 캐릭터 시트 · 시스템 프롬프트 · 로어북 3종 · 호감도 3단계 · 컷신 풀 · 데모 응답 |
-| `src/app/api/chat/route.ts` | OpenRouter 호출 · 로어북 주입 · `[mood: ...]` 파싱 · 키 없을 때 데모 응답 |
+| `src/app/api/chat/route.ts` | OpenRouter 호출 · 로어북 주입 · `[mood: ...]` 파싱 · 무료 모델 429/5xx 시 예비 무료 모델 자동 재시도 · 키 없을 때 데모 응답 |
 | `src/app/page.tsx` | 컷신 무대 · 대화 피드 · 모델 등급 토글 · 크레딧/호감도 · 잠금 이벤트 · 유저노트 · 앨범 |
 | `src/components/AuthModal.tsx` | `로그인 · 저장` 모달 (이메일 매직 링크 + Google) |
 | `src/lib/supabase/*` | Supabase 브라우저/서버 클라이언트 · 데이터 읽기·쓰기 · 로그인·저장 훅 |
@@ -23,7 +23,7 @@
 
 - **호감도 3단계**: 0–30% *서늘한 견제* → 30–60% *위태로운 독대* → 60%+ *금기가 깨진 밤*. 단계마다 시스템 프롬프트의 수위 지침이 바뀝니다.
 - **로어북**: 대화에 `별궁` · `약탕` · `거사의 밤`(및 관련 키워드)이 나오면 숨은 설정이 시스템 프롬프트에 자동 주입됩니다.
-- **크레딧**: 기본 `Cydonia 24B` 1크레딧 / 프리미엄 `Euryale 70B` 5크레딧. 시작 잔액 30크레딧.
+- **크레딧**: 기본 `무료 GLM 5.3`(`z-ai/glm-5.3:free`, 실제 과금 0원) 1크레딧 / 프리미엄 `무검열 Euryale 70B` 5크레딧. 시작 잔액 30크레딧. 크레딧은 앱 안에서만 쓰는 소모품이고, OpenRouter 과금과는 별개입니다.
 - **이벤트 컷 3종**: 호감도 문턴에 닿으면 채팅창에 잠금 카드가 나타나고, 해금하면 전용 컷신과 해금 대사가 피드에 추가되며 무대에 뜹니다. 해금 상태는 `컷신 앨범`에서 다시 봅니다.
   - `은밀한 약시중` — 호감도 35% · 5크레딧
   - `비 내리는 누각` — 호감도 65% · 10크레딧
@@ -43,12 +43,29 @@ npm run dev                    # http://localhost:3000
 
 **키가 없어도 바로 돕니다.** `OPENROUTER_API_KEY`가 비어 있으면 API 라우트가 데모 응답으로 답하고 크레딧을 차감하지 않습니다. `NEXT_PUBLIC_SUPABASE_*`가 비어 있으면 로그인 버튼이 설정 안내만 띄우고, 앱은 localStorage 모드로 100% 동작합니다. 문체·컷신 전환·잠금 해금 흐름을 키 없이 먼저 확인할 수 있습니다.
 
+### 0원으로 시작하기 (권장)
+
+**필요한 환경 변수는 `OPENROUTER_API_KEY` 하나뿐입니다.** 카드 등록이나 충전 없이 `https://openrouter.ai/keys` 에서 키를 발급해 `.env.local`에 넣으면, 기본 등급이 무료 모델 `z-ai/glm-5.3:free` 로 실제 대화를 시작합니다. `NEXT_PUBLIC_DEFAULT_MODEL` 을 따로 넣지 않아도 코드 기본값이 이 모델이라 그대로 동작합니다.
+
+- 무료 모델은 OpenRouter 쪽에서 **분당/일일 요청 한도**가 있습니다. 한도에 걸리거나(HTTP 429) 모델 서버가 잠깐 흔들리면(5xx), 서버가 **자동으로 예비 무료 모델 `google/gemma-4-31b-it:free`(Gemma 4 31B)로 한 번 더 시도**합니다. 예비 모델이 답하면 화면 상단에 안내가 짧게 뜨고, 대화는 끊기지 않습니다. 두 번 다 실패하면 데모 응답으로 대신하고 크레딧을 환급합니다.
+- 키 자체가 아직 무료 등급만 쓸 수 있는 상태여도 위 동작 덕분에 앱은 항상 답합니다.
+
+### 유료 무검열 모델로 바꾸기 (프리미엄 등급)
+
+1. OpenRouter → **Credits** 에서 **$5 이상** 충전합니다. (OpenRouter는 $5 이상 충전해야 유료 모델 호출이 열립니다. 카드 수수료 약 $0.35 별도)
+2. 앱의 등급 토글에서 **`무검열 Euryale 70B`** 를 고르면 `sao10k/l3.1-euryale-70b` 로 호출합니다. 프롬프트가 그대로라 19금 직접 묘사·집요한 몰입이 열립니다.
+3. 다른 무검열 모델을 쓰려면 `.env.local` 에 `NEXT_PUBLIC_PREMIUM_MODEL=<openrouter 모델 ID>` 를 넣고 개발 서버를 다시 켜면 됩니다(배포 시에는 재배포).
+4. 충전한 크레딧이 바닥나면 유료 모델 호출이 실패하고, 그때는 기본(무료) 등급으로 돌아가 쓰면 됩니다.
+
 ### 환경 변수
 
 ```env
+# 이 키 하나면 무료 모델로 바로 대화됩니다. (기본값 z-ai/glm-5.3:free)
 OPENROUTER_API_KEY=sk-or-v1-...
-NEXT_PUBLIC_DEFAULT_MODEL=thedrummer/cydonia-24b-v4.1
-NEXT_PUBLIC_PREMIUM_MODEL=sao10k/l3.1-euryale-70b
+
+# 아래 둘은 '바꿀 때만' 넣습니다. 비우면 코드 기본값 사용.
+# NEXT_PUBLIC_DEFAULT_MODEL=z-ai/glm-5.3:free
+# NEXT_PUBLIC_PREMIUM_MODEL=sao10k/l3.1-euryale-70b
 
 NEXT_PUBLIC_SUPABASE_URL=https://xxxxxxxx.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...
@@ -156,6 +173,7 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOi...
 | 호감도 단계별 지침 | `AFFINITY_TIERS` 의 `instruction` |
 | 컷신 교체·추가 | `public/cutscenes/` 에 PNG 넣고 `CUTSCENES` 수정 |
 | 모델·크레딧 단가 | `MODEL_TIERS` (그리고 `.env.local`) |
+| 예비 무료 모델(429/5xx 시 재시도) | `src/app/api/chat/route.ts` 의 `FREE_FALLBACK_MODEL` |
 | 잠금 이벤트 조건·가격 | `CUTSCENES.event_*` 의 `requiredAffinity` · `price` (피드 카드·앨범 순서는 `EVENT_CUT_ORDER`) |
 | 저장 항목·기간 | `supabase/schema.sql`, `src/lib/supabase/data.ts` (`MAX_REMOTE_MESSAGES`) |
 | 로그인 화면 문구 | `src/components/AuthModal.tsx` |

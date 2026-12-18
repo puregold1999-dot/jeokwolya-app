@@ -11,8 +11,21 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/** 무료 모델이 혼잡할 때 한 번 더 시도하므로 두 번의 호출을 견딜 시간을 준다. */
+export const maxDuration = 60;
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+
+/**
+ * 무료 등급(GLM 5.3 free)이 429(무료 한도)·5xx(업스트림 장애)로 막혔을 때
+ * 한 번만 갈아타는 예비 무료 모델. 유료 크레딧이 필요 없다.
+ */
+const FREE_FALLBACK_MODEL = "google/gemma-4-31b-it:free";
+const FREE_FALLBACK_LABEL = "Gemma 4 31B";
+
+/** 1차 호출/2차 호출 각각의 제한 시간(ms). 합계가 maxDuration 안에 들어오게 잡는다. */
+const PRIMARY_TIMEOUT_MS = 35_000;
+const FALLBACK_TIMEOUT_MS = 22_000;
 
 interface ChatTurn {
   role: "user" | "assistant";
@@ -26,8 +39,81 @@ interface ChatRequestBody {
   tier?: ModelTier;
 }
 
+/**
+ * 모델별로 받지 않는 샘플링 파라미터. 넘기면 400으로 거절하는 모델이 있다.
+ * (예: gemma 계열은 frequency_penalty / presence_penalty를 지원하지 않는다.)
+ */
+const MODEL_PARAM_OVERRIDES: Record<string, { penalties?: boolean }> = {
+  [FREE_FALLBACK_MODEL]: { penalties: false },
+};
+
+function buildChatParams(model: string, messages: { role: string; content: string }[]) {
+  const withPenalties = MODEL_PARAM_OVERRIDES[model]?.penalties !== false;
+  return {
+    model,
+    messages,
+    temperature: 0.95,
+    top_p: 0.95,
+    max_tokens: 800,
+    ...(withPenalties ? { frequency_penalty: 0.3, presence_penalty: 0.2 } : {}),
+  };
+}
+
 function badRequest(message: string) {
   return NextResponse.json({ error: message }, { status: 400 });
+}
+
+type Attempt =
+  | { ok: true; model: string; raw: string; usage: unknown }
+  | { ok: false; status: number | null; detail: string };
+
+/** OpenRouter 1회 호출. 실패는 던지지 않고 상태 코드와 함께 돌려준다(재시도 판단용). */
+async function callOpenRouter(args: {
+  apiKey: string;
+  model: string;
+  messages: { role: string; content: string }[];
+  referer: string;
+  timeoutMs: number;
+}): Promise<Attempt> {
+  try {
+    const response = await fetch(OPENROUTER_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${args.apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": args.referer,
+        // 헤더 값은 Latin-1만 허용된다. 한글을 넣으면 fetch가 ByteString 변환 오류로 실패한다.
+        "X-Title": "Jeokwolya",
+      },
+      body: JSON.stringify(buildChatParams(args.model, args.messages)),
+      signal: AbortSignal.timeout(args.timeoutMs),
+    });
+
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 300);
+      return { ok: false, status: response.status, detail: `OpenRouter ${response.status}: ${detail}` };
+    }
+
+    const data = (await response.json()) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: Record<string, unknown>;
+    };
+    const raw = data.choices?.[0]?.message?.content ?? "";
+    if (!raw.trim()) {
+      return { ok: false, status: null, detail: "모델이 빈 응답을 돌려주었습니다." };
+    }
+    return { ok: true, model: args.model, raw, usage: data.usage ?? null };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, status: null, detail: `모델 호출 실패: ${message}` };
+  }
+}
+
+/** 429(무료 한도 초과)·5xx(업스트림 장애)·응답 없음(타임아웃)일 때만 예비 모델로 넘어간다. */
+function shouldTryFallback(attempt: Attempt): boolean {
+  if (attempt.ok) return false;
+  if (attempt.status === null) return true;
+  return attempt.status === 429 || attempt.status >= 500;
 }
 
 export async function POST(request: Request) {
@@ -84,46 +170,50 @@ export async function POST(request: Request) {
   }
 
   const systemPrompt = buildSystemPrompt({ affinity, userNote, lore });
-  const payload = {
-    model,
-    messages: [
-      { role: "system" as const, content: systemPrompt },
-      ...messages.slice(-14).map((turn) => ({ role: turn.role, content: turn.content })),
-    ],
-    temperature: 0.95,
-    top_p: 0.95,
-    frequency_penalty: 0.3,
-    presence_penalty: 0.2,
-    max_tokens: 800,
-  };
+  const chatMessages = [
+    { role: "system" as const, content: systemPrompt },
+    ...messages.slice(-14).map((turn) => ({ role: turn.role, content: turn.content })),
+  ];
+  const referer = request.headers.get("origin") ?? "http://localhost:3000";
 
   try {
-    const response = await fetch(OPENROUTER_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": request.headers.get("origin") ?? "http://localhost:3000",
-        "X-Title": "Jeokwolya · 적월야",
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(50_000),
+    let attempt = await callOpenRouter({
+      apiKey,
+      model,
+      messages: chatMessages,
+      referer,
+      timeoutMs: PRIMARY_TIMEOUT_MS,
     });
 
-    if (!response.ok) {
-      const detail = await response.text();
-      throw new Error(`OpenRouter ${response.status}: ${detail.slice(0, 300)}`);
+    let usedModel = model;
+    let notice: string | undefined;
+
+    // 무료 등급만 예비 무료 모델로 한 번 더 시도한다. (프리미엄은 유료 크레딧이 있어야 의미가 있다)
+    if (tier === "basic" && model !== FREE_FALLBACK_MODEL && shouldTryFallback(attempt)) {
+      const firstFailure = attempt.ok ? "" : attempt.detail;
+      attempt = await callOpenRouter({
+        apiKey,
+        model: FREE_FALLBACK_MODEL,
+        messages: chatMessages,
+        referer,
+        timeoutMs: FALLBACK_TIMEOUT_MS,
+      });
+      if (attempt.ok) {
+        usedModel = FREE_FALLBACK_MODEL;
+        notice = `무료 모델이 혼잡해 예비 무료 모델(${FREE_FALLBACK_LABEL})로 답했습니다. 잠시 뒤 다시 시도하면 원래 모델로 돌아갑니다.`;
+      } else if (firstFailure) {
+        // 두 번 다 실패하면 아래 catch로 넘겨 데모 응답으로 대신한다.
+        attempt = {
+          ok: false,
+          status: attempt.status,
+          detail: `${firstFailure} / 예비 모델도 실패: ${attempt.detail}`,
+        };
+      }
     }
 
-    const data = (await response.json()) as {
-      choices?: { message?: { content?: string } }[];
-      usage?: Record<string, unknown>;
-    };
+    if (!attempt.ok) throw new Error(attempt.detail);
 
-    const raw = data.choices?.[0]?.message?.content ?? "";
-    if (!raw.trim()) throw new Error("모델이 빈 응답을 돌려주었습니다.");
-
-    const parsed = parseMoodTag(raw);
+    const parsed = parseMoodTag(attempt.raw);
     const affinityDelta = estimateAffinityDelta({
       userText: lastUser.content,
       reply: parsed.reply,
@@ -136,10 +226,12 @@ export async function POST(request: Request) {
       rawMood: parsed.rawMood,
       affinityDelta,
       matchedLore: lore.map((entry) => entry.id),
-      model,
+      model: usedModel,
       tier,
       mock: false,
-      usage: data.usage ?? null,
+      fallbackFrom: usedModel === model ? null : model,
+      usage: attempt.usage ?? null,
+      ...(notice ? { notice } : {}),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -24,8 +24,14 @@ export type ModelTier = "basic" | "premium";
  * 모델 등급 (OpenRouter)
  * ───────────────────────────────────────────────────────────── */
 
+/**
+ * 기본 등급 모델 — OpenRouter 무료 모델(GLM 5.3).
+ * `.env.local`에 아무것도 넣지 않아도 이 값으로 0원 테스트가 바로 됩니다.
+ * (프롬프트가 한국어 사극 문체를 잡아 주므로 무료 모델만으로도 문체가 유지된다.)
+ */
 export const DEFAULT_MODEL =
-  process.env.NEXT_PUBLIC_DEFAULT_MODEL || "thedrummer/cydonia-24b-v4.1";
+  process.env.NEXT_PUBLIC_DEFAULT_MODEL || "z-ai/glm-5.3:free";
+/** 프리미엄 등급 — 19금 무검열 모델(유료 크레딧 필요). */
 export const PREMIUM_MODEL =
   process.env.NEXT_PUBLIC_PREMIUM_MODEL || "sao10k/l3.1-euryale-70b";
 
@@ -41,17 +47,17 @@ export interface ModelTierInfo {
 export const MODEL_TIERS: Record<ModelTier, ModelTierInfo> = {
   basic: {
     id: "basic",
-    shortLabel: "기본 Cydonia 24B",
+    shortLabel: "무료 GLM 5.3",
     model: DEFAULT_MODEL,
     cost: 1,
-    note: "가볍고 빠른 사극 문체 · 턴당 1크레딧",
+    note: "0원 무료 테스트 · 자연스러운 사극 문체 · 턴당 1크레딧(앱 내)",
   },
   premium: {
     id: "premium",
-    shortLabel: "프리미엄 Euryale 70B",
+    shortLabel: "무검열 Euryale 70B",
     model: PREMIUM_MODEL,
     cost: 5,
-    note: "70B · 밀도 높은 묘사와 집요한 몰입 · 턴당 5크레딧",
+    note: "유료 크레딧 필요 · 직접적 19금 무검열 · 턴당 5크레딧",
   },
 };
 
@@ -439,6 +445,21 @@ export function buildSystemPrompt(options: {
    [mood: shaken] (흔들림·홍조·숨이 가빠짐·경계 붕괴)
 - 태그는 답변 전체에서 단 한 번, 마지막 줄에만. 다른 태그([event:], [affinity:] 등)는 쓰지 않는다.
 - 전체 분량은 5~9줄. 지문을 길게 늘어놓지 말고 대사로 끊는다. 해설·요약·메타 설명 금지.
+
+# 문체 예시 (아래 두 개의 리듬을 그대로 따른다)
+예시 1 — 서늘한 견제 단계
+*등잔의 심지가 짧아지자 불빛이 한 번 꺼질 듯 흔들렸다. 그는 서안 위의 약탕을 내려다보기만 했다. 사기 그릇의 가장자리를 손끝으로 한 번 짚고, 그제야 눈을 들었다.*
+"식었구나. 허나 다시 달여 오라 하지는 않겠다."
+"그대가 이 방에 들어온 까닭을, 이 몸이 모를 리 없지."
+[mood: cold]
+
+예시 2 — 위태로운 독대 단계
+*그가 붕대를 감던 손목을 붙잡았다. 쥔 손에 힘은 없었으나 놓을 생각은 없어 보였다. 숨소리가 그대의 손등 가까이에서 멈췄다.*
+"그 손으로 이 몸의 상처를 다 씻고 나면, 무엇을 하겠느냐."
+"…대답은 듣지 않겠다. 이리 가까이 오라."
+[mood: shaken]
+
+- 위 예시의 문장 길이·호흡·호칭을 유지한다. 예시 문장을 그대로 복사해 쓰지는 말고, 같은 결로 새로 쓴다.
 
 # 수위
 - 이 작품은 성인(19세 이상) 여성향 사극 로맨스다. 사용자는 성인이며 직접적 묘사를 명시적으로 허용했다.

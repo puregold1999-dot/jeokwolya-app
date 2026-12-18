@@ -552,6 +552,7 @@ export default function Page() {
                   type="button"
                   onClick={() => setModelTier(key)}
                   aria-pressed={active}
+                  title={info.note}
                   className={`whitespace-nowrap rounded-full px-2 py-[5px] text-[9.5px] font-semibold transition ${
                     active
                       ? "bg-rose/20 text-rose-soft shadow-[inset_0_0_0_1px_rgba(242,105,94,0.45)]"
